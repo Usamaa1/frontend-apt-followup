@@ -15,6 +15,7 @@ import {
   X,
 } from 'lucide-react';
 import { api, useAuth } from '../context/AuthContext';
+import { generateMonthWeekDates } from '../utils/scheduleDates';
 
 const formatPakistanWhatsApp = (rawPhone) => {
   if (!rawPhone) return '';
@@ -246,7 +247,9 @@ function StudentSearchSelect({ selectedStudent, availableStudents, onSelect }) {
 
 export default function FollowUpWorkspacePage() {
   const { user } = useAuth();
-  const [month, setMonth] = useState(() => new Date().toISOString().slice(0, 7));
+  const initialMonth = new Date().toISOString().slice(0, 7);
+  const [month, setMonth] = useState(initialMonth);
+  const [monthStartDate, setMonthStartDate] = useState(`${initialMonth}-01`);
   const [weekNumber, setWeekNumber] = useState(1);
   const [selectedFacultyId, setSelectedFacultyId] = useState('');
 
@@ -257,10 +260,25 @@ export default function FollowUpWorkspacePage() {
   const [syncing, setSyncing] = useState(false);
   const [bannerMsg, setBannerMsg] = useState('');
 
-  const loadWorkspace = async (m = month, w = weekNumber, facId = selectedFacultyId) => {
+  const handleMonthChange = (newMonth) => {
+    if (!newMonth) return;
+    setMonth(newMonth);
+    setMonthStartDate(`${newMonth}-01`);
+  };
+
+  const loadWorkspace = async (
+    m = month,
+    w = weekNumber,
+    facId = selectedFacultyId,
+    startDt = monthStartDate
+  ) => {
     setLoading(true);
     try {
-      const params = new URLSearchParams({ month: m, week: String(w) });
+      const params = new URLSearchParams({
+        month: m,
+        week: String(w),
+        startDate: startDt || `${m}-01`,
+      });
       if (facId) params.set('facultyId', facId);
       const [wsRes, lkRes] = await Promise.all([
         api.get(`/followup/workspace?${params.toString()}`),
@@ -277,8 +295,8 @@ export default function FollowUpWorkspacePage() {
   };
 
   useEffect(() => {
-    loadWorkspace(month, weekNumber, selectedFacultyId);
-  }, [month, weekNumber, selectedFacultyId]);
+    loadWorkspace(month, weekNumber, selectedFacultyId, monthStartDate);
+  }, [month, weekNumber, selectedFacultyId, monthStartDate]);
 
   const handleRowPatch = async (rowId, patch) => {
     const { data } = await api.patch(`/followup/rows/${rowId}`, patch);
@@ -304,7 +322,12 @@ export default function FollowUpWorkspacePage() {
   };
 
   const handleAddRow = async (batchId) => {
-    const { data } = await api.post('/followup/rows', { month, weekNumber, batchId });
+    const { data } = await api.post('/followup/rows', {
+      month,
+      weekNumber,
+      startDate: monthStartDate,
+      batchId,
+    });
     setWorkspace((prev) => {
       if (!prev) return prev;
       return {
@@ -428,10 +451,11 @@ export default function FollowUpWorkspacePage() {
     try {
       const { data } = await api.post('/sync/google-sheet', {
         month,
+        startDate: monthStartDate,
         facultyId: selectedFacultyId,
       });
       setBannerMsg(data.message);
-      loadWorkspace(month, weekNumber, selectedFacultyId);
+      loadWorkspace(month, weekNumber, selectedFacultyId, monthStartDate);
     } catch (err) {
       setBannerMsg(err.response?.data?.message || 'Google Sheet sync failed.');
     } finally {
@@ -441,7 +465,7 @@ export default function FollowUpWorkspacePage() {
 
   const handleExportExcel = () => {
     const baseUrl = import.meta.env.VITE_API_URL || 'http://localhost:5000/api';
-    const params = new URLSearchParams({ month });
+    const params = new URLSearchParams({ month, startDate: monthStartDate });
     if (selectedFacultyId) params.set('facultyId', selectedFacultyId);
     window.open(`${baseUrl}/sync/export-xlsx?${params.toString()}`, '_blank');
   };
@@ -454,11 +478,13 @@ export default function FollowUpWorkspacePage() {
     try {
       const { data } = await api.delete(`/sync/wipe-month?month=${month}`);
       setBannerMsg(data.message);
-      loadWorkspace(month, weekNumber, selectedFacultyId);
+      loadWorkspace(month, weekNumber, selectedFacultyId, monthStartDate);
     } catch (err) {
       setBannerMsg(err.response?.data?.message || 'Failed to wipe month data.');
     }
   };
+
+  const computedSchedule = generateMonthWeekDates(month, monthStartDate);
 
   return (
     <div className="space-y-4 pb-16">
@@ -468,9 +494,19 @@ export default function FollowUpWorkspacePage() {
           <input
             type="month"
             value={month}
-            onChange={(e) => setMonth(e.target.value)}
+            onChange={(e) => handleMonthChange(e.target.value)}
             className="border border-slate-300 rounded-lg px-3 py-1.5 text-xs font-semibold text-slate-800 bg-white"
           />
+
+          <div className="flex items-center gap-2 border border-slate-300 rounded-lg px-2.5 py-1 bg-slate-50">
+            <span className="text-[11px] font-semibold text-slate-500">Start Date:</span>
+            <input
+              type="date"
+              value={monthStartDate}
+              onChange={(e) => setMonthStartDate(e.target.value)}
+              className="bg-transparent text-xs font-semibold text-slate-800 focus:outline-none"
+            />
+          </div>
 
           <div className="flex items-center bg-slate-100 p-1 rounded-lg border border-slate-200">
             {[1, 2, 3, 4].map((w) => (
@@ -542,6 +578,13 @@ export default function FollowUpWorkspacePage() {
       ) : (
         <div className="space-y-6">
           {workspace.batchSections.map(({ batch, weekDates, students, rows }) => {
+            const scheduleType = batch.scheduleType === 'TTS' ? 'TTS' : 'MWF';
+            const fallbackDates = (computedSchedule[weekNumber]?.[scheduleType] || []).map(
+              (d) => d.iso
+            );
+            const displayDates =
+              weekDates && weekDates.length === 3 ? weekDates : fallbackDates;
+
             const usedStudentIds = new Set(
               rows.filter((r) => r.studentId).map((r) => String(r.studentId))
             );
@@ -583,7 +626,7 @@ export default function FollowUpWorkspacePage() {
                         <th className="py-2 px-2.5 border-r border-slate-200 min-w-[215px]">
                           Student Name
                         </th>
-                        {weekDates.map((d) => (
+                        {displayDates.map((d) => (
                           <th
                             key={d}
                             className="py-2 px-2 border-r border-slate-200 text-center min-w-[74px] text-slate-700"
@@ -659,7 +702,7 @@ export default function FollowUpWorkspacePage() {
                               const mark = normalizeMark(dayObj.status);
                               return (
                                 <td
-                                  key={dayObj.date}
+                                  key={`${row._id}_${dIdx}`}
                                   className="py-1.5 px-1.5 border-r border-slate-200 text-center"
                                 >
                                   <button
